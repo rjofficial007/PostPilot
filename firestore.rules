@@ -1,0 +1,65 @@
+rules_version = '2';
+
+// PostPilot Firestore security rules.
+// Every user-owned collection lives under /users/{uid}, so ownership is
+// enforced with one matcher. Deploy with:
+//   firebase deploy --only firestore:rules
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    match /users/{uid} {
+      // Profile: readable/writable by the owner only.
+      allow get, list: if isOwner(uid);
+
+      // plan is provisioned server-side (console / admin SDK / payments
+      // backend). Clients may create themselves as `free` but can never
+      // change an existing plan.
+      allow create: if isOwner(uid)
+        && request.resource.data.plan == 'free';
+      allow update: if isOwner(uid)
+        && (!request.resource.data.diff(resource.data).affectedKeys()
+              .hasAny(['plan', 'createdAt']));
+
+      allow delete: if false; // account deletion goes through the backend
+
+      // ── User-owned subcollections ─────────────────────────────────────
+      match /brand_voice/{voiceId} {
+        allow read, write: if isOwner(uid);
+      }
+
+      match /generations/{generationId} {
+        allow read, write: if isOwner(uid);
+      }
+
+      match /folders/{folderId} {
+        allow read, write: if isOwner(uid);
+      }
+
+      match /calendar/{eventId} {
+        allow read, write: if isOwner(uid);
+      }
+
+      // Usage counters: the client increments its own daily counter.
+      // App Check enforcement (console) + the Remote-Config-driven limiter
+      // keep this from being meaningfully abusable; the counter is a
+      // guardrail, not a payment wall.
+      match /usage/{dayKey} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && request.resource.data.keys().hasOnly(['count', 'updatedAt'])
+          && request.resource.data.count is number
+          && request.resource.data.count >= 1
+          && request.resource.data.count <= 25;
+        allow delete: if false;
+      }
+    }
+  }
+}
